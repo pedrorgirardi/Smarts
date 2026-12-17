@@ -666,6 +666,46 @@ class TestHover(unittest.TestCase):
         )
 
 
+class TestHoverPopup(unittest.TestCase):
+    def setUp(self):
+        window = FakeWindow()
+
+        self.view: Any = FakeView("x = 1", window=window)
+        self.view.em_width = lambda: 10.5
+        self.view.line_height = lambda: 20.0
+        self.view.show_popup = lambda content, **kwargs: self.popups.append(
+            (content, kwargs)
+        )
+
+        self.popups = []
+        self.smart = add_smart(window, 1)
+        self.addCleanup(smarts._SMARTS.clear)
+
+        self.command = smarts.PgSmartsShowHoverCommand()
+        self.command.view = self.view
+
+    def show(self, contents):
+        self.command._show_popup(self.smart, {"contents": contents})
+
+        return self.popups.pop()
+
+    def test_plaintext_is_not_markdown(self):
+        content, _ = self.show({"kind": "plaintext", "value": "__init__ <a>\n  *b*"})
+
+        self.assertIn("__init__ &lt;a&gt;<br/>&nbsp;&nbsp;*b*", content)
+
+    def test_markdown(self):
+        content, _ = self.show({"kind": "markdown", "value": "**a**"})
+
+        self.assertIn("<strong>a</strong>", content)
+
+    def test_size_follows_the_font(self):
+        _, kwargs = self.show("a")
+
+        self.assertEqual(kwargs["max_width"], int(10.5 * smarts.kHOVER_MAX_COLUMNS))
+        self.assertEqual(kwargs["max_height"], 20 * smarts.kHOVER_MAX_LINES)
+
+
 class TestHoverRequest(unittest.TestCase):
     """Hover is requested from each Smart, in order, until there's one to show."""
 
@@ -778,6 +818,26 @@ class TestHtml(unittest.TestCase):
             smarts.text_to_html("a <b>\n\tc"),
             "a&nbsp;&lt;b&gt;<br/>" + "&nbsp;" * 4 + "c",
         )
+
+    def test_plaintext_to_html(self):
+        self.assertEqual(
+            smarts.plaintext_to_html("a <b>  c\n\td e"),
+            "a &lt;b&gt;&nbsp;&nbsp;c<br/>" + "&nbsp;" * 4 + "d e",
+        )
+
+    def test_remove_background(self):
+        self.assertEqual(
+            smarts.remove_background(
+                '<span style="background-color:#f00; color:#fff;">:</span>'
+                '<span style="color: #fff; background-color: #f00">=</span>'
+            ),
+            '<span style="color:#fff;">:</span><span style="color: #fff; ">=</span>',
+        )
+
+    def test_remove_background_keeps_text(self):
+        text = "<span>a { background-color: red; }</span>"
+
+        self.assertEqual(smarts.remove_background(text), text)
 
 
 if __name__ == "__main__":

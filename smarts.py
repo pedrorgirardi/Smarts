@@ -145,6 +145,11 @@ kSYMBOL_KIND_NAME = {
     26: "TypeParameter",
 }
 
+# The maximum size of hover popups, in characters and lines of the view -
+# so it follows the size of the font.
+kHOVER_MAX_COLUMNS = 120
+kHOVER_MAX_LINES = 30
+
 kMINIHTML_STYLES = """
 .rounded {
     border-radius: 0.25rem;
@@ -641,6 +646,34 @@ def text_to_html(s: str) -> str:
         .replace("\n", "<br/>")
         .replace("\t", "&nbsp;" * 4)
         .replace(" ", "&nbsp;")
+    )
+
+
+def plaintext_to_html(s: str) -> str:
+    """
+    Returns `s` as HTML which keeps its line breaks, and runs of spaces -
+    indentation, alignment - but, unlike `text_to_html`, can still be wrapped.
+    """
+    return re.sub(
+        r"^ +| {2,}",
+        lambda match: "&nbsp;" * len(match.group()),
+        html.escape(s).replace("\t", " " * 4),
+        flags=re.MULTILINE,
+    ).replace("\n", "<br/>")
+
+
+def remove_background(minihtml: str) -> str:
+    """
+    Returns `minihtml` without the background colors set by its tags.
+
+    Servers describe symbols with code which isn't always valid - Pyright, for
+    example, shows a class with the parameters of its constructor. Color schemes
+    give what's invalid a background, which is only distracting in a popup.
+    """
+    return re.sub(
+        r"<[^>]*>",
+        lambda tag: re.sub(r"background(-color)?:[^;\"']*;?\s*", "", tag.group()),
+        minihtml,
     )
 
 
@@ -2655,11 +2688,7 @@ class PgSmartsShowHoverCommand(sublime_plugin.TextCommand):
         view.run_command("append", {"characters": markdown})
 
     def _show_popup(self, smart: PgSmart, hover: smarts_client.LSPHover):
-        markdown = self._hover_markdown(hover)
-        content_html = smarts_markdown.markdown_to_html(
-            markdown,
-            code_block_renderer=self._code_minihtml,
-        )
+        content_html = self._hover_html(hover)
 
         styles = """
         .container {
@@ -2714,8 +2743,8 @@ class PgSmartsShowHoverCommand(sublime_plugin.TextCommand):
         self.view.show_popup(
             minihtml,
             location=location,
-            max_width=1000,
-            max_height=600,
+            max_width=int(self.view.em_width() * kHOVER_MAX_COLUMNS),
+            max_height=int(self.view.line_height() * kHOVER_MAX_LINES),
         )
 
     def _code_minihtml(self, code_block: str) -> str:
@@ -2736,7 +2765,7 @@ class PgSmartsShowHoverCommand(sublime_plugin.TextCommand):
         try:
             output_view.run_command("append", {"characters": body})
 
-            return output_view.export_to_html(minihtml=True)
+            return remove_background(output_view.export_to_html(minihtml=True))
         finally:
             window.destroy_output_panel(panel_name)
 
@@ -2747,6 +2776,18 @@ class PgSmartsShowHoverCommand(sublime_plugin.TextCommand):
             return "", code_block
 
         return match.group(1).strip(), match.group(2)
+
+    def _hover_html(self, hover: smarts_client.LSPHover) -> str:
+        contents = hover["contents"]
+
+        # Plain text must not be read as Markdown: `__init__` isn't bold.
+        if isinstance(contents, dict) and contents.get("kind") == "plaintext":
+            return f"<div>{plaintext_to_html(contents.get('value', ''))}</div>"
+
+        return smarts_markdown.markdown_to_html(
+            self._hover_markdown(hover),
+            code_block_renderer=self._code_minihtml,
+        )
 
     def _hover_markdown(self, hover: smarts_client.LSPHover) -> str:
         contents = hover["contents"]

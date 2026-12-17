@@ -259,3 +259,33 @@ class TestDocumentSync(DeferrableTestCase):
                 ],
                 params["contentChanges"],
             )
+
+
+class TestHoverCode(DeferrableTestCase):
+    """Code of hover popups - highlighted, and exported, by the editor."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.window = new_window()
+        cls.view = cls.window.new_file()
+        cls.view.set_scratch(True)
+
+    @classmethod
+    def tearDownClass(cls):
+        close_window(cls.window)
+
+    def test_invalid_code_has_no_background(self):
+        code = "class A(\n    *,\n    name: str | None = None,\n)"
+
+        # The code is invalid for the syntax - or this test proves nothing.
+        self.view.assign_syntax("Packages/Python/Python.sublime-syntax")
+        self.view.run_command("append", {"characters": code})
+
+        self.assertTrue(self.view.find_by_selector("invalid"))
+
+        command = smarts.PgSmartsShowHoverCommand(self.view)
+        minihtml = command._code_minihtml(f"```python\n{code}\n```")
+
+        self.assertIn("name", minihtml)
+        self.assertIn("color", minihtml)
+        self.assertNotIn("background", minihtml)
