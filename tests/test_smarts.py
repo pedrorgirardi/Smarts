@@ -666,6 +666,112 @@ class TestHover(unittest.TestCase):
         )
 
 
+class TestHoverRequest(unittest.TestCase):
+    """Hover is requested from each Smart, in order, until there's one to show."""
+
+    HOVER = {"contents": "text"}
+
+    def setUp(self):
+        smarts._SMARTS.clear()
+        self.addCleanup(smarts._SMARTS.clear)
+
+        self.window = FakeWindow()
+        self.view = FakeView("x = 1", window=self.window)
+
+        self.ruff = self.add_hover_smart("Ruff")
+        self.pyright = self.add_hover_smart("Pyright")
+
+        self.shown = []
+
+        self.command = smarts.PgSmartsShowHoverCommand()
+        self.command.view = self.view
+        self.command._show_popup = lambda smart, hover: self.shown.append(
+            (smart.uuid, hover)
+        )
+
+    def add_hover_smart(self, name):
+        smart = add_smart(self.window, 1, name=name)
+        smart.client._server_capabilities = {"hoverProvider": True}
+
+        return smart
+
+    def respond(self, smart, **response):
+        """Answer the only pending request of `smart`."""
+        ((_, callback),) = smart.client._request_callback.items()
+        smart.client._request_callback.clear()
+
+        callback({"jsonrpc": "2.0", "id": 1, **response})
+
+    def methods(self, smart):
+        return [method for method, _ in sent(smart)]
+
+    def test_first_result_is_shown(self):
+        self.command.run(None, position=0)
+        self.respond(self.ruff, result=self.HOVER)
+
+        self.assertEqual(self.shown, [("Ruff", self.HOVER)])
+        self.assertEqual(self.methods(self.pyright), [])
+
+    def test_next_smart_is_tried_without_a_result(self):
+        for result in (None, {"contents": ""}, {"contents": []}):
+            with self.subTest(result=result):
+                self.shown.clear()
+
+                self.command.run(None, position=4)
+                self.respond(self.ruff, result=result)
+
+                ((method, params),) = sent(self.pyright)
+
+                self.assertEqual(method, "textDocument/hover")
+                self.assertEqual(params["position"], {"line": 0, "character": 4})
+
+                self.respond(self.pyright, result=self.HOVER)
+
+                self.assertEqual(self.shown, [("Pyright", self.HOVER)])
+
+    def test_next_smart_is_tried_after_an_error(self):
+        errors = []
+
+        original = smarts.panel_log_error
+        smarts.panel_log_error = lambda window, error: errors.append(error)
+        self.addCleanup(setattr, smarts, "panel_log_error", original)
+
+        error = {"code": -32603, "message": "Failed"}
+
+        self.command.run(None, position=0)
+        self.respond(self.ruff, error=error)
+        self.respond(self.pyright, result=self.HOVER)
+
+        self.assertEqual(errors, [error])
+        self.assertEqual(self.shown, [("Pyright", self.HOVER)])
+
+    def test_nothing_is_shown_without_results(self):
+        self.command.run(None, position=0)
+        self.respond(self.ruff, result=None)
+        self.respond(self.pyright, result=None)
+
+        self.assertEqual(self.shown, [])
+
+    def test_next_smart_is_not_tried_after_a_change(self):
+        self.command.run(None, position=0)
+        self.view._change_count += 1
+        self.respond(self.ruff, result=None)
+
+        self.assertEqual(self.methods(self.pyright), [])
+
+    def test_smart_which_stopped_is_skipped(self):
+        other = self.add_hover_smart("Other")
+
+        self.command.run(None, position=0)
+        self.pyright.client._server_status = (
+            smarts_client.LanguageServerStatus.SHUTDOWN
+        )
+        self.respond(self.ruff, result=None)
+        self.respond(other, result=self.HOVER)
+
+        self.assertEqual(self.shown, [("Other", self.HOVER)])
+
+
 class TestHtml(unittest.TestCase):
     def test_text_to_html(self):
         self.assertEqual(

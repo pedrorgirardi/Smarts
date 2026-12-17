@@ -2584,30 +2584,56 @@ class PgSmartsJumpCommand(sublime_plugin.TextCommand):
 
 class PgSmartsShowHoverCommand(sublime_plugin.TextCommand):
     def run(self, _, position=None, show="popup"):
-        smart = applicable_smart(self.view, method="textDocument/hover")
-
-        if smart is None:
-            return
-
-        position_encoding = smart.position_encoding()
+        smarts = applicable_smarts(self.view, method="textDocument/hover")
 
         # (A position of 0 - the beginning of the document - is a valid position.)
         point = position if position is not None else self.view.sel()[0].begin()
 
-        def on_result(result: smarts_client.LSPHoverResult):
-            if result:
-                if show == "transient":
-                    word_region = self.view.word(point)
-                    word_str = self.view.substr(word_region)
-                    self._show_transient(smart, word_str, result)
-                else:
-                    self._show_popup(smart, result)
+        self._request_hover(smarts, point, show, self.view.change_count())
 
-        on_error = panel_error_logger(self.view)
+    def _request_hover(
+        self,
+        smarts: list[PgSmart],
+        point: int,
+        show: str,
+        change_count: int,
+    ):
+        """
+        Request hover from the first of `smarts`, and show its result. If there's
+        nothing to show, or the request fails, the remaining Smarts are tried.
+
+        A server might support hover, but have nothing to say about most
+        positions - Ruff, for example, only documents the rules in `noqa` comments.
+        """
+        # A Smart might have failed, or been shut down, while another was answering;
+        # it would drop the request, and never call back.
+        smarts = [smart for smart in smarts if smart.client.is_server_initialized()]
+
+        # `point` is only valid for the text it was requested for.
+        if not smarts or self.view.change_count() != change_count:
+            return
+
+        smart, *remaining = smarts
+
+        def on_result(result: smarts_client.LSPHoverResult):
+            if not result or not self._hover_markdown(result).strip():
+                self._request_hover(remaining, point, show, change_count)
+            elif show == "transient":
+                word_region = self.view.word(point)
+                word_str = self.view.substr(word_region)
+                self._show_transient(smart, word_str, result)
+            else:
+                self._show_popup(smart, result)
+
+        log_error = panel_error_logger(self.view)
+
+        def on_error(error: smarts_client.LSPResponseError):
+            log_error(error)
+            self._request_hover(remaining, point, show, change_count)
 
         params = view_textDocumentPositionParams(
             self.view,
-            position_encoding,
+            smart.position_encoding(),
             point,
         )
 
